@@ -74,6 +74,14 @@ and enters new ones. Safety limits:
   hold) and everything is closed by 15:50 ET
 - it only closes positions it opened itself (tracked in `trader_state.json`)
 
+**Live dashboard:** in a second terminal, from the same folder, run
+`python daytrade/dashboard.py` and open http://localhost:8050. It shows today's
+and all-time P&L, a P&L chart, open positions, the latest signal for each
+symbol, every closed trade, and warnings (a stopped bot or a loss-limit halt).
+It refreshes every 10 seconds and only reads local files. Add `--host 0.0.0.0`
+to open it from your phone on the same Wi-Fi, at your computer's IP address
+on port 8050.
+
 Every decision goes to `trader_log.csv`; `python daytrade/report.py` summarizes
 the trades, daily P&L and any warnings. Paper trade for several weeks and
 compare the log with the backtest before risking real money.

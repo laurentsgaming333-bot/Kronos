@@ -12,16 +12,8 @@ import os
 import pandas as pd
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--log", default="trader_log.csv")
-    ap.add_argument("--sim-account", default="sim_account.json")
-    args = ap.parse_args()
-
-    if not os.path.exists(args.log):
-        raise SystemExit(f"No log at {args.log}. Run the bot from this folder first.")
-    log = pd.read_csv(args.log, parse_dates=["time"])
-
+def pair_trades(log):
+    """Match entries to exits. Returns (completed trades list, {symbol: open entry row})."""
     trades, open_ = [], {}
     for _, r in log.iterrows():
         if r["event"] == "entry":
@@ -35,13 +27,29 @@ def main():
                            "entry_time": e["time"].strftime("%H:%M"), "entry": round(float(e["price"]), 2),
                            "exit_time": r["time"].strftime("%H:%M"), "exit": round(float(r["price"]), 2),
                            "p_up": e["p_up"], "pnl_$": round(pnl, 2),
-                           "why_exit": str(r["note"]).split(";")[0]})
+                           "why_exit": str(r["note"]).split(";")[0],
+                           "exit_ts": r["time"].isoformat()})
+
+    return trades, open_
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--log", default="trader_log.csv")
+    ap.add_argument("--sim-account", default="sim_account.json")
+    args = ap.parse_args()
+
+    if not os.path.exists(args.log):
+        raise SystemExit(f"No log at {args.log}. Run the bot from this folder first.")
+    log = pd.read_csv(args.log, parse_dates=["time"])
+
+    trades, open_ = pair_trades(log)
 
     pd.set_option("display.width", 200)
     if not trades:
         print("No completed trades yet.")
     else:
-        t = pd.DataFrame(trades)
+        t = pd.DataFrame(trades).drop(columns="exit_ts")
         print("TRADES")
         print(t.to_string(index=False))
         daily = t.groupby("date").agg(trades=("pnl_$", "size"),
