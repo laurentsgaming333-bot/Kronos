@@ -61,9 +61,23 @@ def fetch_bars(symbol, interval="5m", csv=None):
 
 
 def future_timestamps(last_ts, n, interval):
-    """Next n bar timestamps, assuming they fall in the same session."""
+    """Next n regular-hours bar timestamps (09:30-16:00 ET).
+
+    Bars that would fall after the close roll over to the next weekday's open.
+    Exchange holidays are not skipped. The model gives nonsense if asked
+    about after-hours timestamps it never saw, so this matters.
+    """
     step = pd.Timedelta(minutes=INTERVAL_MINUTES[interval])
-    return pd.Series([last_ts + step * (i + 1) for i in range(n)])
+    out, ts = [], last_ts
+    for _ in range(n):
+        ts = ts + step
+        if ts.hour * 60 + ts.minute >= 16 * 60 or ts.hour * 60 + ts.minute < 9 * 60 + 30:
+            day = ts.normalize() + pd.Timedelta(days=1) if ts.hour >= 16 else ts.normalize()
+            while day.weekday() >= 5:
+                day += pd.Timedelta(days=1)
+            ts = day + pd.Timedelta(hours=9, minutes=30)
+        out.append(ts)
+    return pd.Series(out)
 
 
 def forecast_paths(predictor, windows, y_stamps, horizon, paths=20, T=1.0, top_p=0.9, batch=64):

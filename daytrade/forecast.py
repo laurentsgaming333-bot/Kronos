@@ -48,8 +48,6 @@ def main():
 
     pd.set_option("display.width", 200)
     print(pd.DataFrame(rows).to_string(index=False))
-    print("\nNote: target_bar assumes the next bars are in the same session; "
-          "near the close they would actually fall on the next trading day.")
 
 
 if __name__ == "__main__":
