@@ -1,6 +1,8 @@
 """Kronos intraday trading bot for US stocks/ETFs via Alpaca.
 
-PAPER TRADING BY DEFAULT. Real money needs --live and typing a confirmation.
+SIMULATED BY DEFAULT (--broker sim: local paper trading, no account needed).
+--broker alpaca uses an Alpaca paper account; real money needs --live as well
+and typing a confirmation.
 
 Every bar (5 minutes by default) during regular hours:
   1. Close any trade that has been held `--horizon` bars.
@@ -17,10 +19,12 @@ Safety limits:
   and everything is closed at 15:50 ET.
   The bot only ever closes trades it opened itself (tracked in --state).
 
-Setup:
+Quick start (no account): python daytrade/trader.py SPY QQQ
+
+Alpaca setup:
   1. Make a free account at alpaca.markets and create PAPER API keys.
   2. export ALPACA_KEY_ID=...  ALPACA_SECRET_KEY=...
-  3. python daytrade/trader.py SPY QQQ
+  3. python daytrade/trader.py SPY QQQ --broker alpaca
 
 Every action is appended to --log (CSV).
 """
@@ -90,6 +94,54 @@ class Alpaca:
                 break
             time.sleep(0.5)
         return o
+
+
+class SimBroker:
+    """Local paper trading: no account needed. Fills market orders at the latest
+    completed bar's close plus --cost-bps slippage, and keeps cash/positions
+    in a JSON file so the simulated account survives restarts."""
+
+    def __init__(self, path, interval, cost_bps, start_cash=100000.0):
+        self.path, self.interval, self.cost = path, interval, cost_bps / 1e4
+        self.step = timedelta(minutes=INTERVAL_MINUTES[interval])
+        if os.path.exists(path):
+            with open(path) as f:
+                self.st = json.load(f)
+        else:
+            self.st = {"cash": start_cash, "pos": {}}
+            self._save()
+
+    def _save(self):
+        with open(self.path, "w") as f:
+            json.dump(self.st, f, indent=2)
+
+    def _price(self, sym):
+        bars = fetch_bars(sym, self.interval)
+        bars = bars[bars.index + self.step <= now_et()]
+        return float(bars["close"].iloc[-1])
+
+    def account(self):
+        eq = self.st["cash"] + sum(q * self._price(s) for s, q in self.st["pos"].items() if q)
+        return {"equity": eq, "buying_power": self.st["cash"], "account_number": "SIMULATED"}
+
+    def clock(self):
+        n = now_et()
+        open_ = n.weekday() < 5 and (9, 30) <= (n.hour, n.minute) < (16, 0)
+        nxt = n.replace(hour=9, minute=30, second=0, microsecond=0)
+        while nxt <= n or nxt.weekday() >= 5:
+            nxt += timedelta(days=1)
+        return {"is_open": open_, "next_open": nxt.replace(tzinfo=ET).isoformat()}
+
+    def position_qty(self, symbol):
+        return float(self.st["pos"].get(symbol, 0))
+
+    def market_order(self, symbol, qty, side):
+        px = self._price(symbol) * (1 + self.cost if side == "buy" else 1 - self.cost)
+        sign = 1 if side == "buy" else -1
+        self.st["pos"][symbol] = self.st["pos"].get(symbol, 0) + sign * qty
+        self.st["cash"] -= sign * qty * px
+        self._save()
+        return {"status": "filled", "side": side, "filled_avg_price": round(px, 4), "id": "sim"}
 
 
 class Bot:
@@ -233,7 +285,7 @@ class Bot:
             self.log(event="entry", side=side, qty=qty, equity=equity, **info)
 
     def run(self):
-        mode = "LIVE (real money)" if self.a.live else "PAPER"
+        mode = "LIVE (real money)" if self.a.live else ("SIMULATED" if self.a.broker == "sim" else "ALPACA PAPER")
         print(f"Kronos bot [{mode}] {self.a.symbols} {self.a.interval} horizon={self.a.horizon} "
               f"threshold={self.a.threshold} max ${self.a.max_notional}/position, "
               f"max daily loss ${self.a.max_daily_loss}", flush=True)
@@ -278,18 +330,24 @@ def main():
     ap.add_argument("--max-daily-loss", type=float, default=100.0, help="$ loss that halts the day")
     ap.add_argument("--model", default="small", choices=list(MODELS))
     ap.add_argument("--device", default=None)
-    ap.add_argument("--live", action="store_true", help="trade REAL money")
+    ap.add_argument("--broker", default="sim", choices=["sim", "alpaca"],
+                    help="sim = local paper trading, no account needed (default)")
+    ap.add_argument("--sim-account", default="sim_account.json")
+    ap.add_argument("--live", action="store_true", help="trade REAL money (alpaca only)")
     ap.add_argument("--once", action="store_true", help="run one cycle and exit (for testing)")
     ap.add_argument("--state", default="trader_state.json")
     ap.add_argument("--log", default="trader_log.csv")
     args = ap.parse_args()
     args.symbols = [s.upper() for s in args.symbols]
 
+    if args.live and args.broker != "alpaca":
+        sys.exit("--live only works with --broker alpaca.")
     if args.live:
         print("You are about to trade REAL money. Kronos has no proven edge; you can lose it.")
         if input("Type LIVE to continue: ").strip() != "LIVE":
             sys.exit("Aborted.")
-    broker = Alpaca(live=args.live)
+    broker = (SimBroker(args.sim_account, args.interval, args.cost_bps) if args.broker == "sim"
+              else Alpaca(live=args.live))
     acct = broker.account()
     print(f"Account {acct.get('account_number')} equity ${float(acct['equity']):,.2f} "
           f"buying power ${float(acct['buying_power']):,.2f}", flush=True)

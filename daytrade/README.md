@@ -39,18 +39,30 @@ Notes
 - Entries assume a fill at the signal bar's close. `--cost-bps` should cover
   spread and slippage.
 
-## 3. Trading bot (Alpaca, paper by default)
+## 3. Trading bot
 
-`daytrade/trader.py` trades the same rules as the backtest, live, through
-[Alpaca](https://alpaca.markets). It must run on your own computer or a server
-for the whole trading day.
+`daytrade/trader.py` trades the same rules as the backtest, live. It must run
+on your own computer or a server for the whole trading day.
+
+**Simulated paper trading (default, no account needed):**
 
 ```bash
-pip install requests
-export ALPACA_KEY_ID=your_paper_key
-export ALPACA_SECRET_KEY=your_paper_secret
-python daytrade/trader.py SPY QQQ --max-notional 1000 --max-daily-loss 100
+python daytrade/trader.py SPY QQQ
 ```
+
+It fills orders at the latest bar's close plus `--cost-bps` slippage and keeps a
+fake $100k account in `sim_account.json`.
+
+**Alpaca** (paper account, or real money with `--live`):
+
+```bash
+export ALPACA_KEY_ID=...  ALPACA_SECRET_KEY=...
+python daytrade/trader.py SPY QQQ --broker alpaca
+```
+
+**Robinhood:** Robinhood has no official API for stocks that a script like
+this can call. Unofficial libraries log in as you and go against Robinhood's
+terms, so the bot doesn't use them.
 
 Each bar it closes trades that have been held `--horizon` bars, then forecasts
 and enters new ones. Safety limits:
@@ -63,5 +75,4 @@ and enters new ones. Safety limits:
 - it only closes positions it opened itself (tracked in `trader_state.json`)
 
 Every decision goes to `trader_log.csv`. Paper trade for several weeks and
-compare the log with the backtest before considering `--live`, which trades
-real money and asks you to type `LIVE` to confirm.
+compare the log with the backtest before risking real money.
