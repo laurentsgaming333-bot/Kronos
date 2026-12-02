@@ -1,0 +1,14 @@
+QQQ: 4577 bars, 60 sessions; testing 474 decisions over 40 sessions (4740 forecasts)...
+
+Forecast quality over all 474 decisions:
+  direction hit rate: 48.1%  (50% = coin flip)
+  corr(expected, actual return): -0.116
+
+After 1.0 bp/side costs, 6-bar holds:
+   strategy  trades  win_rate_%  avg_trade_bps  total_ret_%  max_dd_%  t_stat
+     kronos     358        45.0          -4.43       -14.90    -18.28   -2.19
+always_long     474        44.1          -3.85       -16.96    -21.71   -2.31
+   momentum     474        41.8          -4.92       -21.05    -22.72   -2.95
+
+|t_stat| below ~2 means the result is indistinguishable from luck.
+Per-decision details: /home/user/Kronos/results/bt_QQQ_5m_h6.csv
