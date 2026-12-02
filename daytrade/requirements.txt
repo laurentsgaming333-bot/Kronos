@@ -1,0 +1,10 @@
+torch
+einops
+huggingface_hub
+safetensors
+tqdm
+pandas
+numpy
+yfinance
+requests
+tzdata
