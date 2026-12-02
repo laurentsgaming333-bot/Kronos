@@ -74,5 +74,6 @@ and enters new ones. Safety limits:
   hold) and everything is closed by 15:50 ET
 - it only closes positions it opened itself (tracked in `trader_state.json`)
 
-Every decision goes to `trader_log.csv`. Paper trade for several weeks and
+Every decision goes to `trader_log.csv`; `python daytrade/report.py` summarizes
+the trades, daily P&L and any warnings. Paper trade for several weeks and
 compare the log with the backtest before risking real money.
