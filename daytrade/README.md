@@ -38,3 +38,30 @@ Notes
   `--days 5 --paths 10`, and use a GPU (`--device cuda:0`) for real runs.
 - Entries assume a fill at the signal bar's close. `--cost-bps` should cover
   spread and slippage.
+
+## 3. Trading bot (Alpaca, paper by default)
+
+`daytrade/trader.py` trades the same rules as the backtest, live, through
+[Alpaca](https://alpaca.markets). It must run on your own computer or a server
+for the whole trading day.
+
+```bash
+pip install requests
+export ALPACA_KEY_ID=your_paper_key
+export ALPACA_SECRET_KEY=your_paper_secret
+python daytrade/trader.py SPY QQQ --max-notional 1000 --max-daily-loss 100
+```
+
+Each bar it closes trades that have been held `--horizon` bars, then forecasts
+and enters new ones. Safety limits:
+
+- `--max-notional`: dollars per position (default $1,000)
+- `--max-daily-loss`: once account equity drops this many dollars below the
+  day's start, it closes everything and stops for the day (default $100)
+- no overnight positions: no entries after about 15:20 ET (with a 30-minute
+  hold) and everything is closed by 15:50 ET
+- it only closes positions it opened itself (tracked in `trader_state.json`)
+
+Every decision goes to `trader_log.csv`. Paper trade for several weeks and
+compare the log with the backtest before considering `--live`, which trades
+real money and asks you to type `LIVE` to confirm.
