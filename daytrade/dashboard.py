@@ -18,6 +18,8 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from common import SESSIONS, session_times
+
 from report import pair_trades
 
 ET = ZoneInfo("America/New_York")
@@ -73,7 +75,8 @@ def snapshot():
     last = log["time"].iloc[-1]
     out["last_activity"] = last.strftime("%Y-%m-%d %H:%M:%S")
     now = datetime.now(ET).replace(tzinfo=None)
-    mkt_open = now.weekday() < 5 and (9, 35) <= (now.hour, now.minute) < (16, 0)
+    (oh, om), close = session_times(ARGS.session)
+    mkt_open = now.weekday() < 5 and (oh, om + 5) <= (now.hour, now.minute) < close
     out["stale"] = bool(mkt_open and (now - last.to_pydatetime()).total_seconds() > 12 * 60)
     out["halted"] = bool(((log["event"] == "HALT") & (log["time"].dt.date.astype(str) == today)).any())
     warn = log[log["event"].isin(["error", "data_error", "HALT", "order_not_filled", "exit_skip"])].tail(8)
@@ -217,6 +220,8 @@ def main():
     global ARGS
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=8050)
+    ap.add_argument("--session", default="regular", choices=list(SESSIONS),
+                    help="match the bot's --session (used to spot a stopped bot)")
     ap.add_argument("--host", default="127.0.0.1", help="0.0.0.0 to allow other devices on your network")
     ap.add_argument("--log", default="trader_log.csv")
     ap.add_argument("--state", default="trader_state.json")

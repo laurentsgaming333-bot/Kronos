@@ -23,7 +23,7 @@ import os
 import numpy as np
 import pandas as pd
 
-from common import MODELS, fetch_bars, forecast_paths, load_predictor
+from common import MODELS, SESSIONS, fetch_bars, forecast_paths, load_predictor
 
 
 def stats(rets, label):
@@ -53,7 +53,10 @@ def main():
     ap.add_argument("--lookback", type=int, default=None, help="history bars (default: model max)")
     ap.add_argument("--paths", type=int, default=20)
     ap.add_argument("--threshold", type=float, default=0.6, help="min P(up) to go long")
-    ap.add_argument("--cost-bps", type=float, default=1.0, help="cost per side, in basis points")
+    ap.add_argument("--session", default="regular", choices=list(SESSIONS),
+                    help="regular = 09:30-16:00 ET; extended = 04:00-20:00 ET (pre/after-hours)")
+    ap.add_argument("--cost-bps", type=float, default=None,
+                    help="cost per side in bp (default 1 regular, 3 extended)")
     ap.add_argument("--allow-short", action="store_true")
     ap.add_argument("--model", default="small", choices=list(MODELS))
     ap.add_argument("--csv", default=None)
@@ -61,7 +64,9 @@ def main():
     ap.add_argument("--out", default=None, help="CSV path for per-signal results")
     args = ap.parse_args()
 
-    bars = fetch_bars(args.symbol, args.interval, args.csv)
+    if args.cost_bps is None:
+        args.cost_bps = 1.0 if args.session == "regular" else 3.0
+    bars = fetch_bars(args.symbol, args.interval, args.csv, args.session)
     predictor, ctx = load_predictor(args.model, args.device)
     lookback = min(args.lookback or ctx, ctx)
 
@@ -122,7 +127,7 @@ def main():
     print(f"\nForecast quality over all {len(res)} decisions:")
     print(f"  direction hit rate: {100 * direction_hit:.1f}%  (50% = coin flip)")
     print(f"  corr(expected, actual return): {corr:.3f}")
-    print(f"\nAfter {args.cost_bps} bp/side costs, {args.horizon}-bar holds:")
+    print(f"\nSession {args.session}, after {args.cost_bps} bp/side costs, {args.horizon}-bar holds:")
     print(table.to_string(index=False))
     print("\n|t_stat| below ~2 means the result is indistinguishable from luck.")
 

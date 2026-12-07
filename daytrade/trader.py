@@ -4,7 +4,15 @@ SIMULATED BY DEFAULT (--broker sim: local paper trading, no account needed).
 --broker alpaca uses an Alpaca paper account; real money needs --live as well
 and typing a confirmation.
 
-Every bar (5 minutes by default) during regular hours:
+Every bar (5 minutes by default) during the chosen --session:
+  regular  (default) 09:30-16:00 ET
+  extended 04:00-20:00 ET: pre-market, regular and after-hours. Volume is
+           ignored (Yahoo doesn't report it outside regular hours), orders are
+           limit orders (brokers don't take market orders outside regular hours),
+           and the default cost assumption rises to 3 bp per side because spreads
+           are wider. The new 21:00-04:00 overnight session isn't supported: Yahoo
+           has no data for it.
+
   1. Close any trade that has been held `--horizon` bars.
   2. For each symbol with no open trade, sample `--paths` Kronos forecasts
      `--horizon` bars ahead. Buy if P(up) >= --threshold and the expected move
@@ -15,8 +23,9 @@ Safety limits:
   --max-notional   dollars per position (default $1,000)
   --max-daily-loss stop trading and close everything once the account is down
                    this many dollars from the day's starting equity (default $100)
-  No overnight positions: no new entries whose exit would be after 15:50 ET,
-  and everything is closed at 15:50 ET.
+  No positions held past the session: no new entries whose exit would be
+  less than 10 minutes before the session closes (15:50 or 19:50 ET), and
+  everything is closed at that time.
   The bot only ever closes trades it opened itself (tracked in --state).
 
 Quick start (no account): python daytrade/trader.py SPY QQQ
@@ -42,13 +51,14 @@ import numpy as np
 import pandas as pd
 import requests
 
-from common import (INTERVAL_MINUTES, MODELS, fetch_bars, forecast_paths,
-                    future_timestamps, load_predictor)
+from common import (INTERVAL_MINUTES, MODELS, SESSIONS, fetch_bars, forecast_paths,
+                    future_timestamps, load_predictor, session_times)
 
 ET = ZoneInfo("America/New_York")
 PAPER_URL = "https://paper-api.alpaca.markets"
 LIVE_URL = "https://api.alpaca.markets"
-LAST_EXIT = (15, 50)  # flatten and stop entering by 15:50 ET
+EXIT_BUFFER = timedelta(minutes=10)  # flatten this long before the session closes
+LIMIT_SLACK = 0.002  # extended-hours limit orders: up to 0.2% through the last price
 
 
 def now_et():
@@ -56,7 +66,8 @@ def now_et():
 
 
 class Alpaca:
-    def __init__(self, live=False):
+    def __init__(self, live=False, session="regular"):
+        self.session = session
         key, secret = os.environ.get("ALPACA_KEY_ID"), os.environ.get("ALPACA_SECRET_KEY")
         if not key or not secret:
             sys.exit("Set ALPACA_KEY_ID and ALPACA_SECRET_KEY (paper keys unless you pass --live).")
@@ -74,7 +85,19 @@ class Alpaca:
         return self._req("GET", "/v2/account")
 
     def clock(self):
-        return self._req("GET", "/v2/clock")
+        if self.session == "regular":
+            return self._req("GET", "/v2/clock")
+        # Extended hours: use the trading calendar so holidays are skipped.
+        n = now_et()
+        start, end = SESSIONS[self.session]
+        days = self._req("GET", "/v2/calendar", params={
+            "start": n.date().isoformat(), "end": (n.date() + timedelta(days=10)).isoformat()})
+        for d in days:
+            day = datetime.fromisoformat(d["date"])
+            o, c = day + timedelta(minutes=start), day + timedelta(minutes=end)
+            if n < c:
+                return {"is_open": o <= n, "next_open": o.replace(tzinfo=ET).isoformat()}
+        raise RuntimeError("no trading days in the next 10 days")
 
     def position_qty(self, symbol):
         try:
@@ -84,15 +107,29 @@ class Alpaca:
                 return 0.0
             raise
 
-    def market_order(self, symbol, qty, side):
-        o = self._req("POST", "/v2/orders", json={
-            "symbol": symbol, "qty": str(qty), "side": side, "type": "market", "time_in_force": "day"})
-        # Wait briefly for the fill so we can log the price.
+    def order(self, symbol, qty, side, ref_price, extended):
+        """Market order in regular hours. Outside them, a marketable limit order
+        (up to LIMIT_SLACK through ref_price) flagged for extended hours. An order
+        not filled within ~10 seconds is cancelled; filled_qty says how much filled."""
+        body = {"symbol": symbol, "qty": str(qty), "side": side, "time_in_force": "day"}
+        if extended:
+            lim = ref_price * (1 + LIMIT_SLACK if side == "buy" else 1 - LIMIT_SLACK)
+            body.update(type="limit", limit_price=f"{lim:.2f}", extended_hours=True)
+        else:
+            body["type"] = "market"
+        o = self._req("POST", "/v2/orders", json=body)
         for _ in range(20):
             o = self._req("GET", f"/v2/orders/{o['id']}")
             if o["status"] in ("filled", "canceled", "rejected", "expired"):
                 break
             time.sleep(0.5)
+        if o["status"] not in ("filled", "canceled", "rejected", "expired"):
+            try:
+                self._req("DELETE", f"/v2/orders/{o['id']}")
+            except RuntimeError:
+                pass  # it may have filled in the meantime
+            time.sleep(1)
+            o = self._req("GET", f"/v2/orders/{o['id']}")
         return o
 
 
@@ -101,8 +138,8 @@ class SimBroker:
     completed bar's close plus --cost-bps slippage, and keeps cash/positions
     in a JSON file so the simulated account survives restarts."""
 
-    def __init__(self, path, interval, cost_bps, start_cash=100000.0):
-        self.path, self.interval, self.cost = path, interval, cost_bps / 1e4
+    def __init__(self, path, interval, cost_bps, session="regular", start_cash=100000.0):
+        self.path, self.interval, self.cost, self.session = path, interval, cost_bps / 1e4, session
         self.step = timedelta(minutes=INTERVAL_MINUTES[interval])
         if os.path.exists(path):
             with open(path) as f:
@@ -116,7 +153,7 @@ class SimBroker:
             json.dump(self.st, f, indent=2)
 
     def _price(self, sym):
-        bars = fetch_bars(sym, self.interval)
+        bars = fetch_bars(sym, self.interval, session=self.session)
         bars = bars[bars.index + self.step <= now_et()]
         return float(bars["close"].iloc[-1])
 
@@ -126,8 +163,9 @@ class SimBroker:
 
     def clock(self):
         n = now_et()
-        open_ = n.weekday() < 5 and (9, 30) <= (n.hour, n.minute) < (16, 0)
-        nxt = n.replace(hour=9, minute=30, second=0, microsecond=0)
+        (oh, om), close = session_times(self.session)
+        open_ = n.weekday() < 5 and (oh, om) <= (n.hour, n.minute) < close
+        nxt = n.replace(hour=oh, minute=om, second=0, microsecond=0)
         while nxt <= n or nxt.weekday() >= 5:
             nxt += timedelta(days=1)
         return {"is_open": open_, "next_open": nxt.replace(tzinfo=ET).isoformat()}
@@ -135,13 +173,14 @@ class SimBroker:
     def position_qty(self, symbol):
         return float(self.st["pos"].get(symbol, 0))
 
-    def market_order(self, symbol, qty, side):
+    def order(self, symbol, qty, side, ref_price=None, extended=False):
         px = self._price(symbol) * (1 + self.cost if side == "buy" else 1 - self.cost)
         sign = 1 if side == "buy" else -1
         self.st["pos"][symbol] = self.st["pos"].get(symbol, 0) + sign * qty
         self.st["cash"] -= sign * qty * px
         self._save()
-        return {"status": "filled", "side": side, "filled_avg_price": round(px, 4), "id": "sim"}
+        return {"status": "filled", "side": side, "filled_avg_price": round(px, 4),
+                "filled_qty": qty, "id": "sim"}
 
 
 class Bot:
@@ -150,6 +189,8 @@ class Bot:
         self.lookback = min(args.lookback or ctx, ctx)
         self.step = timedelta(minutes=INTERVAL_MINUTES[args.interval])
         self.cost = args.cost_bps / 1e4
+        self.extended = args.session != "regular"
+        self.close_hm = session_times(args.session)[1]
         self.trades = self._load_state()  # symbol -> {qty, side, exit_after, entry}
         self.day = None
         self.start_equity = None
@@ -185,7 +226,16 @@ class Bot:
         # Only close what we opened, and never more than is actually held.
         qty = min(abs(held), t["qty"]) if np.sign(held) == (1 if t["side"] == "buy" else -1) else 0
         if qty > 0:
-            o = self.broker.market_order(sym, qty, "sell" if t["side"] == "buy" else "buy")
+            ref = self.last_price(sym) if self.extended else None
+            o = self.broker.order(sym, qty, "sell" if t["side"] == "buy" else "buy", ref, self.extended)
+            filled = float(o.get("filled_qty") or 0)
+            if filled < qty:
+                # Keep the trade on the books and try again next bar.
+                t["qty"] = qty - filled
+                self._save_state()
+                self.log(event="exit_not_filled", symbol=sym, qty=qty, note=f"{reason}; {o['status']}, "
+                         f"filled {filled:g} of {qty:g}; will retry next bar")
+                return
             self.log(event="exit", symbol=sym, side=o["side"], qty=qty,
                      price=o.get("filled_avg_price"), note=f"{reason}; entry {t['entry']}")
         else:
@@ -209,8 +259,12 @@ class Bot:
             self.flatten("daily loss limit")
         return equity
 
+    def last_price(self, sym):
+        bars = fetch_bars(sym, self.a.interval, session=self.a.session)
+        return float(bars["close"].iloc[-1])
+
     def latest_window(self, sym, now):
-        bars = fetch_bars(sym, self.a.interval)
+        bars = fetch_bars(sym, self.a.interval, session=self.a.session)
         bars = bars[bars.index + self.step <= now]  # drop the bar still forming
         if len(bars) < self.lookback:
             raise RuntimeError(f"only {len(bars)} bars for {sym}, need {self.lookback}")
@@ -221,7 +275,8 @@ class Bot:
 
     def on_bar(self):
         now = now_et()
-        cutoff = now.replace(hour=LAST_EXIT[0], minute=LAST_EXIT[1], second=0, microsecond=0)
+        cutoff = now.replace(hour=self.close_hm[0], minute=self.close_hm[1], second=0,
+                             microsecond=0) - EXIT_BUFFER
         equity = self.check_risk()
 
         for sym in list(self.trades):
@@ -248,7 +303,7 @@ class Bot:
                 self.log(event="data_error", symbol=sym, note=str(e))
                 continue
             windows.append(w)
-            ystamps.append(future_timestamps(w.index[-1], self.a.horizon, self.a.interval))
+            ystamps.append(future_timestamps(w.index[-1], self.a.horizon, self.a.interval, self.a.session))
             syms.append(sym)
         if not syms:
             return
@@ -274,10 +329,12 @@ class Bot:
             if self.broker.position_qty(sym) != 0:
                 self.log(event="skip", note="account already holds a position in this symbol", **info)
                 continue
-            o = self.broker.market_order(sym, qty, side)
-            if o["status"] != "filled":
+            o = self.broker.order(sym, qty, side, last, self.extended)
+            filled = int(float(o.get("filled_qty") or 0))
+            if filled == 0:
                 self.log(event="order_not_filled", side=side, qty=qty, note=o["status"], **info)
                 continue
+            qty = filled
             info["price"] = o.get("filled_avg_price")
             self.trades[sym] = {"qty": qty, "side": side, "entry": now.isoformat(timespec="seconds"),
                                 "exit_after": (now + hold - timedelta(seconds=30)).isoformat()}
@@ -286,7 +343,8 @@ class Bot:
 
     def run(self):
         mode = "LIVE (real money)" if self.a.live else ("SIMULATED" if self.a.broker == "sim" else "ALPACA PAPER")
-        print(f"Kronos bot [{mode}] {self.a.symbols} {self.a.interval} horizon={self.a.horizon} "
+        print(f"Kronos bot [{mode}] {self.a.symbols} {self.a.interval} session={self.a.session} "
+              f"cost={self.a.cost_bps}bp horizon={self.a.horizon} "
               f"threshold={self.a.threshold} max ${self.a.max_notional}/position, "
               f"max daily loss ${self.a.max_daily_loss}", flush=True)
         while True:
@@ -324,7 +382,10 @@ def main():
     ap.add_argument("--lookback", type=int, default=None)
     ap.add_argument("--paths", type=int, default=20)
     ap.add_argument("--threshold", type=float, default=0.6)
-    ap.add_argument("--cost-bps", type=float, default=1.0)
+    ap.add_argument("--session", default="regular", choices=list(SESSIONS),
+                    help="regular = 09:30-16:00 ET; extended = 04:00-20:00 ET (pre/after-hours)")
+    ap.add_argument("--cost-bps", type=float, default=None,
+                    help="assumed cost per side (default 1 regular, 3 extended)")
     ap.add_argument("--allow-short", action="store_true")
     ap.add_argument("--max-notional", type=float, default=1000.0, help="$ per position")
     ap.add_argument("--max-daily-loss", type=float, default=100.0, help="$ loss that halts the day")
@@ -339,6 +400,8 @@ def main():
     ap.add_argument("--log", default="trader_log.csv")
     args = ap.parse_args()
     args.symbols = [s.upper() for s in args.symbols]
+    if args.cost_bps is None:
+        args.cost_bps = 1.0 if args.session == "regular" else 3.0
 
     if args.live and args.broker != "alpaca":
         sys.exit("--live only works with --broker alpaca.")
@@ -346,8 +409,8 @@ def main():
         print("You are about to trade REAL money. Kronos has no proven edge; you can lose it.")
         if input("Type LIVE to continue: ").strip() != "LIVE":
             sys.exit("Aborted.")
-    broker = (SimBroker(args.sim_account, args.interval, args.cost_bps) if args.broker == "sim"
-              else Alpaca(live=args.live))
+    broker = (SimBroker(args.sim_account, args.interval, args.cost_bps, args.session)
+              if args.broker == "sim" else Alpaca(live=args.live, session=args.session))
     acct = broker.account()
     print(f"Account {acct.get('account_number')} equity ${float(acct['equity']):,.2f} "
           f"buying power ${float(acct['buying_power']):,.2f}", flush=True)

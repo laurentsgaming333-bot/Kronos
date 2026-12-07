@@ -39,6 +39,24 @@ Notes
 - Entries assume a fill at the signal bar's close. `--cost-bps` should cover
   spread and slippage.
 
+## Trading hours (`--session`)
+
+Since Dec 2026, Nasdaq and NYSE Arca trade 23 hours a day on weekdays. The
+scripts (`trader.py`, `backtest.py`, `forecast.py`, `dashboard.py`) take:
+
+- `--session regular` (default): 09:30-16:00 ET.
+- `--session extended`: 04:00-20:00 ET (pre-market, regular and after-hours).
+  Yahoo reports no volume outside regular hours, so in this mode the model
+  sees prices only. Brokers only take limit orders outside regular hours, so
+  the bot sends limit orders up to 0.2% through the last price and cancels
+  any not filled within ~10 s (an unfilled exit is retried next bar). Spreads
+  are wider, so the default cost assumption is 3 bp per side instead of 1.
+  Everything is closed by 19:50 ET. On Windows, double-click
+  `start_windows_extended.bat`.
+- The overnight session (21:00-04:00 ET) isn't supported: Yahoo has no data for
+  it, so the bot would be trading blind.
+
+
 ## 3. Trading bot
 
 `daytrade/trader.py` trades the same rules as the backtest, live. It must run

@@ -21,6 +21,21 @@ YF_PERIOD = {"1m": "7d", "2m": "60d", "5m": "60d", "15m": "60d", "30m": "60d", "
 
 COLS = ["open", "high", "low", "close", "volume"]
 
+# Trading sessions in New York time, as (start, end) minutes after midnight.
+#   regular:  09:30-16:00, the main session (real volume, tightest spreads)
+#   extended: 04:00-20:00, pre-market + regular + after-hours. Yahoo reports no
+#             volume outside regular hours, so in this mode volume is ignored
+#             everywhere and the model sees prices only.
+# The new overnight session (21:00-04:00, since Dec 2026) isn't supported:
+# Yahoo has no data for it.
+SESSIONS = {"regular": (9 * 60 + 30, 16 * 60), "extended": (4 * 60, 20 * 60)}
+
+
+def session_times(session):
+    """(open, close) as (hour, minute) tuples."""
+    a, b = SESSIONS[session]
+    return divmod(a, 60), divmod(b, 60)
+
 
 def load_predictor(name="small", device=None):
     model_repo, tok_repo, ctx = MODELS[name]
@@ -31,8 +46,8 @@ def load_predictor(name="small", device=None):
     return KronosPredictor(model, tokenizer, device=device, max_context=ctx), ctx
 
 
-def fetch_bars(symbol, interval="5m", csv=None):
-    """Regular-hours OHLCV bars, indexed by naive New York wall-clock time.
+def fetch_bars(symbol, interval="5m", csv=None, session="regular"):
+    """OHLCV bars for `session`, indexed by naive New York wall-clock time.
 
     Pass csv=path to use your own data instead of Yahoo. The CSV needs a
     timestamp column (timestamps/datetime/date/time) plus open/high/low/close/volume.
@@ -45,37 +60,43 @@ def fetch_bars(symbol, interval="5m", csv=None):
     else:
         import yfinance as yf
         df = yf.Ticker(symbol).history(period=YF_PERIOD[interval], interval=interval,
-                                       prepost=False, auto_adjust=False)
+                                       prepost=(session != "regular"), auto_adjust=False)
         if df.empty:
             raise RuntimeError(f"No data returned for {symbol} {interval}")
         df.columns = [c.lower() for c in df.columns]
     if df.index.tz is not None:
         df.index = df.index.tz_convert("America/New_York").tz_localize(None)
     df = df[COLS].astype(float).dropna()
-    # Keep regular trading hours only (09:30-16:00 ET).
+    start, end = SESSIONS[session]
     t = df.index.hour * 60 + df.index.minute
-    df = df[(t >= 9 * 60 + 30) & (t < 16 * 60)]
-    df = df[df["volume"] > 0] if (df["volume"] > 0).mean() > 0.5 else df
+    df = df[(t >= start) & (t < end)]
+    if session == "regular":
+        df = df[df["volume"] > 0] if (df["volume"] > 0).mean() > 0.5 else df
+    else:
+        df = df.copy()
+        df["volume"] = 0.0  # not reported outside regular hours; ignore it consistently
     df.index.name = "timestamps"
     return df
 
 
-def future_timestamps(last_ts, n, interval):
-    """Next n regular-hours bar timestamps (09:30-16:00 ET).
+def future_timestamps(last_ts, n, interval, session="regular"):
+    """Next n bar timestamps inside `session`.
 
-    Bars that would fall after the close roll over to the next weekday's open.
-    Exchange holidays are not skipped. The model gives nonsense if asked
-    about after-hours timestamps it never saw, so this matters.
+    Bars that would fall after the session close roll over to the next
+    weekday's open. Exchange holidays are not skipped. The model gives nonsense
+    if asked about timestamps outside the hours it was shown, so this matters.
     """
+    start, end = SESSIONS[session]
     step = pd.Timedelta(minutes=INTERVAL_MINUTES[interval])
     out, ts = [], last_ts
     for _ in range(n):
         ts = ts + step
-        if ts.hour * 60 + ts.minute >= 16 * 60 or ts.hour * 60 + ts.minute < 9 * 60 + 30:
-            day = ts.normalize() + pd.Timedelta(days=1) if ts.hour >= 16 else ts.normalize()
+        m = ts.hour * 60 + ts.minute
+        if m >= end or m < start:
+            day = ts.normalize() + pd.Timedelta(days=1) if m >= end else ts.normalize()
             while day.weekday() >= 5:
                 day += pd.Timedelta(days=1)
-            ts = day + pd.Timedelta(hours=9, minutes=30)
+            ts = day + pd.Timedelta(minutes=start)
         out.append(ts)
     return pd.Series(out)
 
