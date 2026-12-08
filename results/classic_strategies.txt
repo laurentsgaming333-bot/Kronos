@@ -1,0 +1,46 @@
+
+=== SPY 1993-01-29..2026-12-08 ===
+buy & hold                        
+   TRAIN <2015: trades  5465 win 54.3% avg    4.3bp  yearly  10.7%  sharpe  0.56  maxDD -55.2%
+   TEST 2015+ : trades  2995 win 54.6% avg    5.5bp  yearly  13.8%  sharpe  0.78  maxDD -33.7%
+overnight (close->open)           
+   TRAIN <2015: trades  5521 win 54.3% avg    2.2bp  yearly   5.6%  sharpe  0.55  maxDD -38.9%
+   TEST 2015+ : trades  3001 win 54.0% avg    1.7bp  yearly   4.3%  sharpe  0.38  maxDD -29.8%
+intraday (open->close)            
+   TRAIN <2015: trades  5522 win 51.1% avg   -2.0bp  yearly  -5.0%  sharpe -0.31  maxDD -82.7%
+   TEST 2015+ : trades  3001 win 52.0% avg   -0.3bp  yearly  -0.7%  sharpe -0.05  maxDD -28.5%
+RSI2 dip-buy (uptrend)            
+   TRAIN <2015: trades   721 win 47.0% avg   16.5bp  yearly   5.4%  sharpe  0.85  maxDD -14.7%
+   TEST 2015+ : trades   449 win 44.8% avg   12.7bp  yearly   4.8%  sharpe  0.75  maxDD -11.0%
+trend: above 200-day avg          
+   TRAIN <2015: trades  3989 win 53.8% avg    4.4bp  yearly   7.9%  sharpe  0.65  maxDD -28.3%
+   TEST 2015+ : trades  2517 win 54.2% avg    4.6bp  yearly   9.6%  sharpe  0.81  maxDD -20.0%
+buy after down day, 1 day         
+   TRAIN <2015: trades  3396 win 34.2% avg    3.9bp  yearly   6.1%  sharpe  0.48  maxDD -35.7%
+   TEST 2015+ : trades  1770 win 33.3% avg    5.1bp  yearly   7.6%  sharpe  0.62  maxDD -19.1%
+IBS<0.2 (closed near low), 1 day  
+   TRAIN <2015: trades  2015 win 32.1% avg    8.8bp  yearly   8.1%  sharpe  0.82  maxDD -21.2%
+   TEST 2015+ : trades   968 win 31.1% avg    6.3bp  yearly   5.2%  sharpe  0.56  maxDD -16.5%
+
+=== QQQ 1999-03-10..2026-12-08 ===
+buy & hold                        
+   TRAIN <2015: trades  3945 win 53.9% avg    3.8bp  yearly   9.5%  sharpe  0.32  maxDD -83.0%
+   TEST 2015+ : trades  2997 win 55.9% avg    7.4bp  yearly  18.6%  sharpe  0.84  maxDD -35.1%
+overnight (close->open)           
+   TRAIN <2015: trades  3979 win 54.1% avg    4.0bp  yearly  10.0%  sharpe  0.68  maxDD -39.0%
+   TEST 2015+ : trades  3001 win 54.9% avg    3.0bp  yearly   7.5%  sharpe  0.54  maxDD -30.8%
+intraday (open->close)            
+   TRAIN <2015: trades  3980 win 51.1% avg   -4.2bp  yearly -10.5%  sharpe -0.40  maxDD -92.7%
+   TEST 2015+ : trades  3001 win 53.0% avg    0.4bp  yearly   1.1%  sharpe  0.06  maxDD -28.5%
+RSI2 dip-buy (uptrend)            
+   TRAIN <2015: trades   517 win 44.7% avg   14.1bp  yearly   4.6%  sharpe  0.51  maxDD -15.3%
+   TEST 2015+ : trades   488 win 45.9% avg   11.6bp  yearly   4.7%  sharpe  0.56  maxDD -11.2%
+trend: above 200-day avg          
+   TRAIN <2015: trades  2576 win 53.6% avg    2.8bp  yearly   4.5%  sharpe  0.26  maxDD -58.4%
+   TEST 2015+ : trades  2497 win 56.1% avg    6.5bp  yearly  13.7%  sharpe  0.83  maxDD -22.4%
+buy after down day, 1 day         
+   TRAIN <2015: trades  2499 win 33.9% avg    5.3bp  yearly   8.4%  sharpe  0.41  maxDD -56.2%
+   TEST 2015+ : trades  1743 win 33.6% avg    7.9bp  yearly  11.5%  sharpe  0.77  maxDD -16.9%
+IBS<0.2 (closed near low), 1 day  
+   TRAIN <2015: trades  1502 win 31.1% avg   12.5bp  yearly  11.9%  sharpe  0.74  maxDD -34.6%
+   TEST 2015+ : trades   970 win 31.2% avg   13.4bp  yearly  10.9%  sharpe  0.94  maxDD -15.3%
