@@ -152,15 +152,21 @@ class SimBroker:
         self.path, self.interval, self.cost, self.session = path, interval, cost_bps / 1e4, session
         self.step = timedelta(minutes=INTERVAL_MINUTES[interval])
         if os.path.exists(path):
-            with open(path) as f:
-                self.st = json.load(f)
+            self._load()
         else:
             self.st = {"cash": start_cash, "pos": {}}
             self._save()
 
+    def _load(self):
+        # Re-read before every use: another bot may share this account file.
+        with open(self.path) as f:
+            self.st = json.load(f)
+
     def _save(self):
-        with open(self.path, "w") as f:
+        tmp = self.path + ".tmp"
+        with open(tmp, "w") as f:
             json.dump(self.st, f, indent=2)
+        os.replace(tmp, self.path)
 
     def _price(self, sym):
         bars = fetch_bars(sym, self.interval, session=self.session)
@@ -168,6 +174,7 @@ class SimBroker:
         return float(bars["close"].iloc[-1])
 
     def account(self):
+        self._load()
         eq = self.st["cash"] + sum(q * self._price(s) for s, q in self.st["pos"].items() if q)
         return {"equity": eq, "buying_power": self.st["cash"], "account_number": "SIMULATED"}
 
@@ -181,10 +188,12 @@ class SimBroker:
         return {"is_open": open_, "next_open": nxt.replace(tzinfo=ET).isoformat()}
 
     def position_qty(self, symbol):
+        self._load()
         return float(self.st["pos"].get(symbol, 0))
 
     def order(self, symbol, qty, side, ref_price=None, extended=False):
         px = self._price(symbol) * (1 + self.cost if side == "buy" else 1 - self.cost)
+        self._load()
         sign = 1 if side == "buy" else -1
         self.st["pos"][symbol] = self.st["pos"].get(symbol, 0) + sign * qty
         self.st["cash"] -= sign * qty * px

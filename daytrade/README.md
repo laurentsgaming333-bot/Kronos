@@ -132,3 +132,19 @@ on port 8050.
 Every decision goes to `trader_log.csv`; `python daytrade/report.py` summarizes
 the trades, daily P&L and any warnings. Paper trade for several weeks and
 compare the log with the backtest before risking real money.
+
+## Swing bot (SPY/QQQ, holds overnight)
+
+Day trading SPY and QQQ has earned about nothing for 30 years: their gains come
+overnight (see `classic_strategies.py` and `results/classic_strategies.txt`).
+`swing.py` trades a rule that held up on unseen years instead: a few minutes
+before the 16:00 ET close, if a symbol is trading in the bottom 20% of its day's
+range (IBS < 0.2), buy it and hold overnight; sell at the next close unless it
+closes near its low again. On 2015+ data this made about 5%/yr on SPY and 11%/yr
+on QQQ after costs, with smaller drops than holding, but **less than simply
+buying and holding** them.
+
+Windows: double-click `daytrade\start_windows_swing.bat` (dashboard at
+http://localhost:8051). Simulated by default, with the same $1,000 daily and
+all-time loss limits. Most days it does nothing: it trades only when SPY or QQQ
+closes near its low.

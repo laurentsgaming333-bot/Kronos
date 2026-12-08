@@ -10,6 +10,7 @@ Nothing leaves your computer. By default only this computer can open it;
 --host 0.0.0.0 lets your phone on the same Wi-Fi open it too.
 """
 import argparse
+import html
 import json
 import os
 from datetime import datetime
@@ -80,7 +81,8 @@ def snapshot():
     now = datetime.now(ET).replace(tzinfo=None)
     (oh, om), close = session_times(ARGS.session)
     mkt_open = now.weekday() < 5 and (oh, om + 5) <= (now.hour, now.minute) < close
-    out["stale"] = bool(mkt_open and (now - last.to_pydatetime()).total_seconds() > 12 * 60)
+    out["stale"] = bool(mkt_open and ARGS.stale_minutes > 0
+                       and (now - last.to_pydatetime()).total_seconds() > ARGS.stale_minutes * 60)
     halt = log[(log["event"] == "HALT") & (log["time"].dt.date.astype(str) == today)]
     out["halted"] = str(halt["note"].iloc[-1]) if len(halt) else None
     stop = log[log["event"] == "STOP"]
@@ -99,7 +101,7 @@ def snapshot():
 PAGE = r"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kronos bot</title>
+<title>__TITLE__</title>
 <style>
 :root{--page:#f9f9f9;--surface:#fff;--ink:#191919;--ink2:#666;--grid:#e7e7e7;--axis:#c2c2c2;
   --series:#257de0;--up:#006c10;--down:#c22f30;--warn-bg:#fff4d6;--bad-bg:#fde8e8;}
@@ -131,7 +133,7 @@ th:first-child,td:first-child{text-align:left}
   padding:6px 9px;font-size:12px;box-shadow:0 1px 6px rgba(0,0,0,.25);display:none;white-space:nowrap}
 </style></head>
 <body><main>
-<header><h1>Kronos bot</h1><span class="muted" id="clock"></span></header>
+<header><h1>__TITLE__</h1><span class="muted" id="clock"></span></header>
 <div id="banners"></div>
 <section class="tiles" id="tiles"></section>
 <section class="card" style="margin-bottom:12px">
@@ -219,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 body, ctype = json.dumps({"log_found": True, "error": repr(e)}).encode(), "application/json"
         elif self.path in ("/", "/index.html"):
-            body, ctype = PAGE.encode(), "text/html; charset=utf-8"
+            body, ctype = PAGE.replace("__TITLE__", html.escape(ARGS.title)).encode(), "text/html; charset=utf-8"
         else:
             self.send_error(404)
             return
@@ -243,6 +245,9 @@ def main():
     ap.add_argument("--log", default="trader_log.csv")
     ap.add_argument("--state", default="trader_state.json")
     ap.add_argument("--sim-account", default="sim_account.json")
+    ap.add_argument("--stale-minutes", type=float, default=12,
+                    help="warn if the bot logs nothing for this long in market hours (0 = never)")
+    ap.add_argument("--title", default="Kronos bot")
     ap.add_argument("--scan", default="scan_latest.json", help="scanner output written by trader.py --scan")
     ARGS = ap.parse_args()
     print(f"Dashboard: http://localhost:{ARGS.port}  (Ctrl+C to stop)", flush=True)
