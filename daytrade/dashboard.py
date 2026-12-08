@@ -81,8 +81,15 @@ def snapshot():
     (oh, om), close = session_times(ARGS.session)
     mkt_open = now.weekday() < 5 and (oh, om + 5) <= (now.hour, now.minute) < close
     out["stale"] = bool(mkt_open and (now - last.to_pydatetime()).total_seconds() > 12 * 60)
-    out["halted"] = bool(((log["event"] == "HALT") & (log["time"].dt.date.astype(str) == today)).any())
-    warn = log[log["event"].isin(["error", "data_error", "HALT", "order_not_filled", "exit_skip"])].tail(8)
+    halt = log[(log["event"] == "HALT") & (log["time"].dt.date.astype(str) == today)]
+    out["halted"] = str(halt["note"].iloc[-1]) if len(halt) else None
+    stop = log[log["event"] == "STOP"]
+    out["stopped"] = None
+    if len(stop) and os.path.exists("risk_state.json"):  # reset_loss_limit deletes the file
+        with open("risk_state.json") as f:
+            if json.load(f).get("stopped"):
+                out["stopped"] = str(stop["note"].iloc[-1])
+    warn = log[log["event"].isin(["error", "data_error", "HALT", "STOP", "order_not_filled", "exit_skip"])].tail(8)
     out["warnings"] = [{"time": r.time.strftime("%m-%d %H:%M"), "event": r.event,
                         "symbol": r.symbol if isinstance(r.symbol, str) else "", "note": str(r.note)}
                        for r in warn.itertuples()][::-1]
@@ -179,7 +186,8 @@ async function refresh(){
   $("clock").textContent=d.now;$("updated").textContent="Last updated "+new Date().toLocaleTimeString();
   if(!d.log_found){$("banners").innerHTML='<div class="banner warn">No trader_log.csv yet. Start the bot from this folder; this page fills in once it logs its first decision.</div>';return}
   let b="";
-  if(d.halted)b+='<div class="banner bad">⛔ Daily loss limit hit: the bot closed everything and stopped trading for today.</div>';
+  if(d.stopped)b+='<div class="banner bad">⛔ All-time loss limit hit: '+esc(d.stopped)+'</div>';
+  else if(d.halted)b+='<div class="banner bad">⛔ Daily loss limit hit: '+esc(d.halted)+'</div>';
   if(d.stale)b+=`<div class="banner warn">⚠ No bot activity since ${esc(d.last_activity)}: it may have stopped. Check its terminal window.</div>`;
   $("banners").innerHTML=b;
   const t=d.today,a=d.total;

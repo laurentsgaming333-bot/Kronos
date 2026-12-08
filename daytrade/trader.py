@@ -210,6 +210,7 @@ class Bot:
         self.day = None
         self.start_equity = None
         self.halted = False
+        self.risk = self._load_risk()  # all-time: {"start_equity": x, "stopped": bool}
 
     # ---------- state & logging ----------
     def _load_state(self):
@@ -217,6 +218,16 @@ class Bot:
             with open(self.a.state) as f:
                 return json.load(f)
         return {}
+
+    def _load_risk(self):
+        if os.path.exists(self.a.risk_state):
+            with open(self.a.risk_state) as f:
+                return json.load(f)
+        return {"start_equity": None, "stopped": False}
+
+    def _save_risk(self):
+        with open(self.a.risk_state, "w") as f:
+            json.dump(self.risk, f, indent=2)
 
     def _save_state(self):
         with open(self.a.state, "w") as f:
@@ -263,14 +274,37 @@ class Bot:
             self.close_trade(sym, reason)
 
     def check_risk(self):
+        """Daily and all-time loss limits. A breach is re-checked with a fresh
+        account read before acting, so one bad price tick can't stop the bot."""
         equity = float(self.broker.account()["equity"])
         if self.start_equity is None:
             self.start_equity = equity
             self.log(event="start_of_day", equity=equity)
-        if not self.halted and equity - self.start_equity <= -self.a.max_daily_loss:
+        if self.risk["start_equity"] is None:
+            self.risk["start_equity"] = equity
+            self._save_risk()
+        day_pl = equity - self.start_equity
+        total_pl = equity - self.risk["start_equity"]
+        day_hit = not self.halted and day_pl <= -self.a.max_daily_loss
+        total_hit = not self.risk["stopped"] and total_pl <= -self.a.max_total_loss
+        if day_hit or total_hit:
+            equity = float(self.broker.account()["equity"])  # confirm with fresh prices
+            day_pl = equity - self.start_equity
+            total_pl = equity - self.risk["start_equity"]
+            day_hit = day_hit and day_pl <= -self.a.max_daily_loss
+            total_hit = total_hit and total_pl <= -self.a.max_total_loss
+        if total_hit:
+            self.risk["stopped"] = True
+            self._save_risk()
+            self.log(event="STOP", equity=equity,
+                     note=f"all-time loss ${-total_pl:,.0f} reached the ${self.a.max_total_loss:,.0f} limit; "
+                          f"closing all and stopping for good (run reset_loss_limit.bat to start over)")
+            self.flatten("all-time loss limit")
+        if day_hit and not self.risk["stopped"]:
             self.halted = True
             self.log(event="HALT", equity=equity,
-                     note=f"daily loss limit ${self.a.max_daily_loss} hit; closing all, no more trades today")
+                     note=f"down ${-day_pl:,.0f} today, limit ${self.a.max_daily_loss:,.0f}; "
+                          f"closing all, no more trades today")
             self.flatten("daily loss limit")
         return equity
 
@@ -300,7 +334,7 @@ class Bot:
         if now >= cutoff:
             self.flatten("end of day")
             return
-        if self.halted:
+        if self.halted or self.risk["stopped"]:
             return
 
         hold = self.step * self.a.horizon
@@ -400,7 +434,11 @@ class Bot:
               f"max {self.a.max_positions} positions "
               f"cost={self.a.cost_bps}bp horizon={self.a.horizon} "
               f"threshold={self.a.threshold} max ${self.a.max_notional}/position, "
-              f"max daily loss ${self.a.max_daily_loss}", flush=True)
+              f"max daily loss ${self.a.max_daily_loss}, max all-time loss ${self.a.max_total_loss}", flush=True)
+        if self.risk["stopped"]:
+            print("All-time loss limit was reached earlier; not trading. "
+                  "Run reset_loss_limit.bat to start over.", flush=True)
+            return
         while True:
             try:
                 clock = self.broker.clock()
@@ -417,6 +455,10 @@ class Bot:
                     time.sleep(min(max((nxt - now_et()).total_seconds(), 30), 3600))
                     continue
                 self.on_bar()
+                if self.risk["stopped"] and not self.trades:
+                    print("All-time loss limit reached; the bot has stopped. "
+                          "Run reset_loss_limit.bat to start over.", flush=True)
+                    return
             except Exception as e:  # noqa: BLE001 - keep running, but log
                 self.log(event="error", note=repr(e))
             if self.a.once:
@@ -449,6 +491,12 @@ def main():
     ap.add_argument("--allow-short", action="store_true")
     ap.add_argument("--max-notional", type=float, default=1000.0, help="$ per position")
     ap.add_argument("--max-daily-loss", type=float, default=1000.0, help="$ loss that halts the day")
+    ap.add_argument("--max-total-loss", type=float, default=1000.0,
+                    help="$ loss since the bot first started that stops it for good")
+    ap.add_argument("--risk-state", default="risk_state.json",
+                    help="remembers the starting equity for --max-total-loss")
+    ap.add_argument("--reset-loss-limit", action="store_true",
+                    help="forget the all-time starting equity and exit")
     ap.add_argument("--model", default=None, choices=list(MODELS),
                     help="default: small for fixed symbols, mini (4x faster) in scan mode")
     ap.add_argument("--device", default=None)
@@ -460,6 +508,10 @@ def main():
     ap.add_argument("--state", default="trader_state.json")
     ap.add_argument("--log", default="trader_log.csv")
     args = ap.parse_args()
+    if args.reset_loss_limit:
+        if os.path.exists(args.risk_state):
+            os.remove(args.risk_state)
+        sys.exit("All-time loss limit reset: it will count from the account's value when the bot next starts.")
     args.symbols = [s.upper() for s in args.symbols]
     if not args.symbols and not args.scan:
         sys.exit("Give symbols (e.g. SPY QQQ) or --scan.")

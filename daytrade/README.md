@@ -110,7 +110,13 @@ and enters new ones. Safety limits:
 
 - `--max-notional`: dollars per position (default $1,000)
 - `--max-daily-loss`: once account equity drops this many dollars below the
-  day's start, it closes everything and stops for the day (default $100)
+  day's start, it closes everything and stops for the day (default $1,000)
+- `--max-total-loss`: once equity is this many dollars below where it was the
+  first time the bot ran, it closes everything and stops for good (default
+  $1,000). The starting value is kept in `risk_state.json`; double-click
+  `reset_loss_limit.bat` (or run `trader.py --reset-loss-limit`) to start over.
+  Before either limit fires, the bot re-reads the account to make sure one bad
+  price quote didn't cause it.
 - no overnight positions: no entries after about 15:20 ET (with a 30-minute
   hold) and everything is closed by 15:50 ET
 - it only closes positions it opened itself (tracked in `trader_state.json`)
