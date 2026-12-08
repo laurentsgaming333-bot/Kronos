@@ -57,6 +57,29 @@ scripts (`trader.py`, `backtest.py`, `forecast.py`, `dashboard.py`) take:
   it, so the bot would be trading blind.
 
 
+## Scan mode: ~1,000 stocks with a news check
+
+```bash
+python daytrade/trader.py --scan
+```
+
+On Windows, double-click `start_windows_scan.bat`. Every 30 minutes the bot
+scans the ~1,000 largest liquid US stocks (Yahoo screener, refreshed daily),
+keeps the 30 most unusually active today (volume vs usual × size of the
+move), and reads their last 24 hours of Yahoo Finance headlines. Only
+articles actually about the stock count, and their tone is scored with
+FinBERT, a model trained on financial news (VADER is the fallback if
+`transformers` isn't installed). Every bar, Kronos-mini forecasts those 30
+stocks. The bot enters the best `--max-positions` (default 5) signals, ranked
+by expected profit after costs, and skips any trade the news contradicts
+(`--news-filter agree`). Use `--news-filter require` to trade only with
+supporting news. The daily loss limit defaults to $1,000. Single stocks have
+wider spreads than SPY, so costs default to 3 bp per side in scan mode.
+`python daytrade/scanner.py` runs just the scan and prints the shortlist.
+
+Real-money note: US brokers flag accounts under $25,000 that make more than
+3 day trades in 5 business days (the pattern day trader rule).
+
 ## 3. Trading bot
 
 `daytrade/trader.py` trades the same rules as the backtest, live. It must run

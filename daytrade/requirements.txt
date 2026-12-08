@@ -8,3 +8,5 @@ numpy
 yfinance
 requests
 tzdata
+vaderSentiment
+transformers

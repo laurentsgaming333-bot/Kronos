@@ -71,6 +71,9 @@ def snapshot():
     if os.path.exists(ARGS.sim_account):
         with open(ARGS.sim_account) as f:
             out["sim_cash"] = json.load(f)["cash"]
+    if os.path.exists(ARGS.scan):
+        with open(ARGS.scan) as f:
+            out["scan"] = json.load(f)
 
     last = log["time"].iloc[-1]
     out["last_activity"] = last.strftime("%Y-%m-%d %H:%M:%S")
@@ -133,6 +136,7 @@ th:first-child,td:first-child{text-align:left}
   <div class="card"><h2>Latest signal per symbol</h2><div id="signals"></div></div>
 </section>
 <section class="card" style="margin-bottom:12px"><h2>Closed trades</h2><div class="scroll" id="trades"></div></section>
+<section class="card" id="scancard" style="margin-bottom:12px;display:none"><h2>Scanner shortlist <span class="muted" id="scaninfo" style="font-weight:400"></span></h2><div class="scroll" id="scan"></div></section>
 <section class="card"><h2>Warnings</h2><div id="warnings"></div></section>
 <p class="muted" style="font-size:12px">Simulated or paper results do not guarantee real-money results.
 Updates every 10 s. <span id="updated"></span></p>
@@ -187,6 +191,11 @@ async function refresh(){
   $("open").innerHTML=table(d.open,[["Symbol","symbol"],["Side","side"],["Qty","qty"],["Entry price","entry_price",v=>money(v)],["Entered","entry_time"],["Exits ~","exit_after"]]);
   $("signals").innerHTML=table(d.signals,[["Symbol","symbol"],["At","time"],["Price","price",v=>money(v)],["P(up)","p_up",v=>v==null?"–":Math.round(v*100)+"%"],["Exp. move","exp_ret_bps",v=>v==null?"–":(v>0?"+":"")+v.toFixed(1)+" bp"],["Action","action"]]);
   $("trades").innerHTML=table(d.trades.slice().reverse(),[["Date","date"],["Symbol","symbol"],["Side","side"],["Qty","qty"],["In","entry_time"],["Entry","entry",v=>money(v)],["Out","exit_time"],["Exit","exit",v=>money(v)],["P&amp;L","pnl_$",v=>signed(v)],["Exit reason","why_exit"]]);
+  if(d.scan){$("scancard").style.display="";
+    $("scaninfo").textContent=`· ${d.scan.universe} stocks scanned at ${String(d.scan.time).slice(11,16)} in ${Math.round(d.scan.seconds)} s · news tone by ${d.scan.sentiment||"?"}`;
+    const pct=v=>v==null?"–":`<span class="${v>0?"up":v<0?"down":""}">${v>0?"▲ +":v<0?"▼ ":""}${Math.abs(v).toFixed(2)}%</span>`;
+    const tone=(v,r)=>!r.news_n?'<span class="muted">no news</span>':`<span class="${v>0.2?"up":v<-0.2?"down":""}">${v>0.2?"▲ ":v<-0.2?"▼ ":""}${v>0?"+":""}${v.toFixed(2)}</span>`;
+    $("scan").innerHTML=table(d.scan.shortlist,[["Symbol","symbol"],["Price","price",v=>money(v)],["Today","chg_%",pct],["Volume vs usual","rel_vol",v=>v==null?"–":v.toFixed(1)+"×"],["Articles (24h)","news_n"],["News tone","news_sent",tone],["Latest headline","headline",v=>`<span style="white-space:normal;display:block;min-width:260px;max-width:420px;text-align:left">${esc(v)}</span>`]]);}
   $("warnings").innerHTML=table(d.warnings,[["Time","time"],["Event","event"],["Symbol","symbol"],["Detail","note"]]);
 }
 refresh();setInterval(refresh,10000);addEventListener("resize",refresh);
@@ -226,6 +235,7 @@ def main():
     ap.add_argument("--log", default="trader_log.csv")
     ap.add_argument("--state", default="trader_state.json")
     ap.add_argument("--sim-account", default="sim_account.json")
+    ap.add_argument("--scan", default="scan_latest.json", help="scanner output written by trader.py --scan")
     ARGS = ap.parse_args()
     print(f"Dashboard: http://localhost:{ARGS.port}  (Ctrl+C to stop)", flush=True)
     ThreadingHTTPServer((ARGS.host, ARGS.port), Handler).serve_forever()

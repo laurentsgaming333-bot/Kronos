@@ -19,10 +19,20 @@ Every bar (5 minutes by default) during the chosen --session:
      beats round-trip costs (short the mirror case with --allow-short).
 These are the same rules daytrade/backtest.py tests, so run that first.
 
+Scan mode (--scan): instead of a fixed list, the bot scans ~1,000 US stocks
+every --scan-refresh minutes (daytrade/scanner.py), keeps the --shortlist most
+unusually active ones with their recent news tone, forecasts those with Kronos
+every bar, and enters the best --max-positions signals ranked by expected
+profit after costs. --news-filter decides how news is used:
+  agree   (default) don't buy into negative news or short into positive news
+  require also require at least one recent article whose tone matches the trade
+  off     ignore news
+
 Safety limits:
   --max-notional   dollars per position (default $1,000)
   --max-daily-loss stop trading and close everything once the account is down
-                   this many dollars from the day's starting equity (default $100)
+                   this many dollars from the day's starting equity (default $1,000)
+  --max-positions  most trades open at once (default 5)
   No positions held past the session: no new entries whose exit would be
   less than 10 minutes before the session closes (15:50 or 19:50 ET), and
   everything is closed at that time.
@@ -191,6 +201,11 @@ class Bot:
         self.cost = args.cost_bps / 1e4
         self.extended = args.session != "regular"
         self.close_hm = session_times(args.session)[1]
+        self.scanner = None
+        if args.scan:
+            from scanner import Scanner
+            self.scanner = Scanner(args.universe_size, args.shortlist, args.interval, args.session,
+                                   args.scan_refresh)
         self.trades = self._load_state()  # symbol -> {qty, side, exit_after, entry}
         self.day = None
         self.start_equity = None
@@ -291,7 +306,22 @@ class Bot:
         hold = self.step * self.a.horizon
         if now + hold > cutoff:
             return  # exit would land after the cutoff
-        candidates = [s for s in self.a.symbols if s not in self.trades]
+        slots = self.a.max_positions - len(self.trades)
+        if slots <= 0:
+            return
+        news = {}
+        if self.scanner is not None:
+            table = self.scanner.get(now)
+            if table.empty:
+                self.log(event="data_error", note="scanner returned no stocks")
+                return
+            news = {r.symbol: (r.news_n, r.news_sent, r.headline) for r in table.itertuples()}
+            if self.scanner.last_run == now:  # a fresh scan just ran
+                self.log(event="scan", note=f"{len(table)} stocks: {', '.join(table.symbol.head(12))}"
+                         f"{'...' if len(table) > 12 else ''}")
+            candidates = [s for s in table.symbol if s not in self.trades]
+        else:
+            candidates = [s for s in self.a.symbols if s not in self.trades]
         if not candidates:
             return
 
@@ -309,6 +339,7 @@ class Bot:
             return
         paths = forecast_paths(self.predictor, windows, ystamps, self.a.horizon, self.a.paths)
 
+        signals = []
         for sym, w, pc in zip(syms, windows, paths):
             last = float(w["close"].iloc[-1])
             rets = pc[:, -1] / last - 1
@@ -319,31 +350,54 @@ class Bot:
             elif self.a.allow_short and p_up <= 1 - self.a.threshold and exp_ret < -2 * self.cost:
                 side = "sell"
             info = dict(symbol=sym, p_up=round(p_up, 2), exp_ret_bps=round(1e4 * exp_ret, 1), price=last)
+            n_news, tone, headline = news.get(sym, (0, 0.0, ""))
+            if side and self.a.news_filter != "off" and sym in news:
+                sign = 1 if side == "buy" else -1
+                if sign * tone < -0.2:
+                    info["note"] = f"news disagrees (tone {tone:+.2f}): {headline[:80]}"
+                    side = None
+                elif self.a.news_filter == "require" and not (n_news and sign * tone > 0.2):
+                    info["note"] = f"no recent news backing a {'long' if sign > 0 else 'short'} ({n_news} articles, tone {tone:+.2f})"
+                    side = None
             if side is None:
                 self.log(event="no_signal", **info)
                 continue
+            if n_news:
+                info["note"] = f"news {n_news} articles, tone {tone:+.2f}: {headline[:80]}"
+            edge = abs(exp_ret) - 2 * self.cost
+            signals.append((edge, sym, side, last, info))
+
+        signals.sort(key=lambda x: x[0], reverse=True)
+        for rank, (edge, sym, side, last, info) in enumerate(signals):
+            if rank >= slots:
+                self.log(event="skip", **{**info, "note": f"max positions ({self.a.max_positions}) reached"})
+                continue
             qty = math.floor(self.a.max_notional / last)
             if qty < 1:
-                self.log(event="skip", note="max-notional below one share", **info)
+                self.log(event="skip", **{**info, "note": "max-notional below one share"})
                 continue
             if self.broker.position_qty(sym) != 0:
-                self.log(event="skip", note="account already holds a position in this symbol", **info)
+                self.log(event="skip", **{**info, "note": "account already holds a position in this symbol"})
                 continue
             o = self.broker.order(sym, qty, side, last, self.extended)
             filled = int(float(o.get("filled_qty") or 0))
             if filled == 0:
-                self.log(event="order_not_filled", side=side, qty=qty, note=o["status"], **info)
+                self.log(event="order_not_filled", side=side, qty=qty, **{**info, "note": o["status"]})
                 continue
             qty = filled
             info["price"] = o.get("filled_avg_price")
-            self.trades[sym] = {"qty": qty, "side": side, "entry": now.isoformat(timespec="seconds"),
-                                "exit_after": (now + hold - timedelta(seconds=30)).isoformat()}
+            filled_at = now_et()  # forecasting many stocks can take a while; time the hold from the fill
+            self.trades[sym] = {"qty": qty, "side": side, "entry": filled_at.isoformat(timespec="seconds"),
+                                "exit_after": (filled_at + hold - timedelta(seconds=30)).isoformat()}
             self._save_state()
             self.log(event="entry", side=side, qty=qty, equity=equity, **info)
 
     def run(self):
         mode = "LIVE (real money)" if self.a.live else ("SIMULATED" if self.a.broker == "sim" else "ALPACA PAPER")
-        print(f"Kronos bot [{mode}] {self.a.symbols} {self.a.interval} session={self.a.session} "
+        what = (f"scan {self.a.universe_size} stocks -> top {self.a.shortlist}, news={self.a.news_filter}"
+                if self.scanner else str(self.a.symbols))
+        print(f"Kronos bot [{mode}] {what} {self.a.interval} session={self.a.session} model={self.a.model} "
+              f"max {self.a.max_positions} positions "
               f"cost={self.a.cost_bps}bp horizon={self.a.horizon} "
               f"threshold={self.a.threshold} max ${self.a.max_notional}/position, "
               f"max daily loss ${self.a.max_daily_loss}", flush=True)
@@ -376,11 +430,17 @@ class Bot:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("symbols", nargs="+")
+    ap.add_argument("symbols", nargs="*", help="fixed symbols to trade (or use --scan)")
+    ap.add_argument("--scan", action="store_true", help="scan ~1,000 stocks instead of a fixed list")
+    ap.add_argument("--universe-size", type=int, default=1000)
+    ap.add_argument("--shortlist", type=int, default=30, help="stocks forecast each bar in scan mode")
+    ap.add_argument("--scan-refresh", type=int, default=30, help="minutes between full scans")
+    ap.add_argument("--news-filter", default="agree", choices=["agree", "require", "off"])
+    ap.add_argument("--max-positions", type=int, default=5)
     ap.add_argument("--interval", default="5m", choices=["1m", "2m", "5m", "15m", "30m"])
     ap.add_argument("--horizon", type=int, default=6, help="bars to hold each trade")
     ap.add_argument("--lookback", type=int, default=None)
-    ap.add_argument("--paths", type=int, default=20)
+    ap.add_argument("--paths", type=int, default=None, help="default 20, or 10 in scan mode")
     ap.add_argument("--threshold", type=float, default=0.6)
     ap.add_argument("--session", default="regular", choices=list(SESSIONS),
                     help="regular = 09:30-16:00 ET; extended = 04:00-20:00 ET (pre/after-hours)")
@@ -388,8 +448,9 @@ def main():
                     help="assumed cost per side (default 1 regular, 3 extended)")
     ap.add_argument("--allow-short", action="store_true")
     ap.add_argument("--max-notional", type=float, default=1000.0, help="$ per position")
-    ap.add_argument("--max-daily-loss", type=float, default=100.0, help="$ loss that halts the day")
-    ap.add_argument("--model", default="small", choices=list(MODELS))
+    ap.add_argument("--max-daily-loss", type=float, default=1000.0, help="$ loss that halts the day")
+    ap.add_argument("--model", default=None, choices=list(MODELS),
+                    help="default: small for fixed symbols, mini (4x faster) in scan mode")
     ap.add_argument("--device", default=None)
     ap.add_argument("--broker", default="sim", choices=["sim", "alpaca"],
                     help="sim = local paper trading, no account needed (default)")
@@ -400,8 +461,16 @@ def main():
     ap.add_argument("--log", default="trader_log.csv")
     args = ap.parse_args()
     args.symbols = [s.upper() for s in args.symbols]
-    if args.cost_bps is None:
-        args.cost_bps = 1.0 if args.session == "regular" else 3.0
+    if not args.symbols and not args.scan:
+        sys.exit("Give symbols (e.g. SPY QQQ) or --scan.")
+    if args.model is None:
+        args.model = "mini" if args.scan else "small"
+    if args.paths is None:
+        args.paths = 10 if args.scan else 20
+    if args.scan and args.lookback is None:
+        args.lookback = 512  # keeps ~30 forecasts per bar fast enough on a CPU
+    if args.cost_bps is None:  # spreads: SPY/QQQ ~1 bp; single stocks and after-hours wider
+        args.cost_bps = (3.0 if args.scan else 1.0) if args.session == "regular" else (5.0 if args.scan else 3.0)
 
     if args.live and args.broker != "alpaca":
         sys.exit("--live only works with --broker alpaca.")
