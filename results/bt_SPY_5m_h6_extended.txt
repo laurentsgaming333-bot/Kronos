@@ -1,0 +1,14 @@
+SPY: 10764 bars, 60 sessions; testing 575 decisions over 20 sessions (5750 forecasts)...
+
+Forecast quality over all 575 decisions:
+  direction hit rate: 49.4%  (50% = coin flip)
+  corr(expected, actual return): 0.018
+
+Session extended, after 3.0 bp/side costs, 6-bar holds:
+   strategy  trades  win_rate_%  avg_trade_bps  total_ret_%  max_dd_%  t_stat
+     kronos     316        33.9          -5.39       -15.74    -15.63   -3.77
+always_long     575        34.4          -6.85       -32.67    -33.28   -6.94
+   momentum     575        30.6          -7.91       -36.65    -36.56   -8.04
+
+|t_stat| below ~2 means the result is indistinguishable from luck.
+Per-decision details: /home/user/Kronos/results/bt_SPY_5m_h6_extended.csv
